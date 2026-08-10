@@ -25,6 +25,7 @@ from cron.jobs import (  # noqa: E402
     JOBS_FILE,
     load_jobs,
     mark_job_degraded,
+    clear_job_degraded,
     classify_delivery_failure,
 )
 
@@ -105,3 +106,46 @@ def test_mark_job_degraded_does_not_disable_job(tmp_path, monkeypatch):
     assert saved.get("enabled") is True      # not silently disabled
     assert saved.get("state") == "scheduled"  # recurring job stays scheduled
     assert saved.get("delivery_degraded") is True
+
+
+def test_clear_job_degraded_reverts_flag(tmp_path, monkeypatch):
+    """clear_job_degraded removes the sticky degraded flag on recovery.
+
+    A job whose delivery target is fixed must drop the flag so the watchdog can
+    tell a live break from a stale one. Before this fix the flag stayed True
+    forever even through many successful deliveries.
+    """
+    job = _make_job("jj03")
+    _write_jobs(tmp_path, [job])
+    monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
+    monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
+
+    mark_job_degraded(
+        "jj03",
+        "Discord API error (404): {\"message\": \"Unknown Channel\", \"code\": 10003}",
+    )
+    assert load_jobs()[0].get("delivery_degraded") is True
+
+    # Recovery: clear the flag and the durable fields.
+    clear_job_degraded("jj03")
+    reloaded = load_jobs()
+    assert len(reloaded) == 1
+    saved = reloaded[0]
+    assert saved.get("delivery_degraded") is False
+    assert "delivery_degraded_class" not in saved
+    assert "delivery_degraded_at" not in saved
+    # last_delivery_error may remain as history, but the degraded signal is gone.
+
+
+def test_clear_job_degraded_idempotent_on_clean_job(tmp_path, monkeypatch):
+    """Clearing an already-clean job is a no-op (no crash, no write churn)."""
+    job = _make_job("jj04")
+    _write_jobs(tmp_path, [job])
+    monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
+    monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
+
+    clear_job_degraded("jj04")  # never degraded — must not error or mutate
+    saved = load_jobs()[0]
+    assert saved.get("delivery_degraded") is None
+    assert "delivery_degraded_class" not in saved
+    assert "delivery_degraded_at" not in saved

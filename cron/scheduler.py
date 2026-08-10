@@ -298,6 +298,7 @@ from cron.jobs import (  # noqa: E402
     claim_dispatch,
     heartbeat_run_claim,
     mark_job_degraded,
+    clear_job_degraded,
     classify_delivery_failure,
 )
 from cron.executions import create_execution, finish_execution, mark_execution_running
@@ -2275,6 +2276,16 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
                     job.get("id", "?"), deg_err,
                 )
         return joined
+    # Delivery succeeded with no errors — if a previous run flagged this job
+    # as delivery-degraded, clear it now so the flag reflects the live state
+    # (a stale degraded flag would otherwise mask a healthy delivery forever).
+    try:
+        clear_job_degraded(job["id"])
+    except Exception as clear_err:
+        logger.debug(
+            "Job '%s': failed to clear delivery-degraded flag: %s",
+            job.get("id", "?"), clear_err,
+        )
     return None
 
 
