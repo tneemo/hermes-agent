@@ -1866,6 +1866,36 @@ def mark_job_degraded(
     logger.warning("mark_job_degraded: job_id %s not found, skipping", job_id)
 
 
+def clear_job_degraded(job_id: str) -> None:
+    """Clear the ``delivery_degraded`` flag when delivery recovers.
+
+    ``mark_job_degraded`` is called only on the *failure* path of
+    ``_deliver_result``. Without a symmetric clear, a job whose delivery target
+    is fixed stays flagged ``delivery_degraded=True`` forever — even through
+    many successful deliveries — so the watchdog/operator cannot tell a live
+    break from a stale one. Called on the success path so a recovered job
+    drops the flag (and the durable ``delivery_degraded_*`` fields revert to
+    unset), keeping the signal honest. Re-entrancy-safe via ``_jobs_lock()``.
+    """
+    with _jobs_lock():
+        jobs = load_jobs()
+        for job in jobs:
+            if job.get("id") != job_id:
+                continue
+            if not job.get("delivery_degraded"):
+                return
+            job["delivery_degraded"] = False
+            job.pop("delivery_degraded_class", None)
+            job.pop("delivery_degraded_at", None)
+            save_jobs(jobs)
+            logger.info(
+                "Job '%s' (%s) cleared delivery-degraded flag",
+                job.get("name", job_id), job_id,
+            )
+            return
+    logger.debug("clear_job_degraded: job_id %s not found, skipping", job_id)
+
+
 def _write_wedged_oneshot_diagnostic(job: Dict[str, Any]) -> None:
     """Leave an operator-visible trace when a wedged one-shot is removed.
 
